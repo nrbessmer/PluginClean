@@ -27,3 +27,4 @@ plugin-removal-*.txt
 build/
 dist/
 *.spec
+app/build-release/
