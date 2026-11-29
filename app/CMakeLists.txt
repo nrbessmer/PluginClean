@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PluginClean VERSION 2.1.1)
+project(PluginClean VERSION 2.1.2)
 set(CMAKE_CXX_STANDARD 17)
 if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "" FORCE)

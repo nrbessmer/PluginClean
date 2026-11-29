@@ -183,6 +183,10 @@ public:
         emailBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff10151c));
         emailBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff46536a));
         addAndMakeVisible (emailBox); addAndMakeVisible (button); addAndMakeVisible (buy);
+       #ifdef TULLY_FORCE_UNLICENSED   // the apps: "Not now" closes this screen (what is free stays usable)
+        later.onClick = [this] { juce::Component::SafePointer<ActivationOverlay> safe (this); juce::MessageManager::callAsync ([safe] { if (safe != nullptr) delete safe.getComponent(); }); };
+        addAndMakeVisible (later);
+       #endif
         setAlwaysOnTop (true);
         setWantsKeyboardFocus (true);
         parent.addComponentListener (this);
@@ -200,7 +204,7 @@ public:
     }
     void resized() override
     {
-        const int w = juce::jmin (getWidth() - 24, 520), h = juce::jmin (getHeight() - 24, 300);
+        const int w = juce::jmin (getWidth() - 24, 520), h = juce::jmin (getHeight() - 24, 336);
         card = getLocalBounds().withSizeKeepingCentre (w, h);
         auto r = card.reduced (20, 14);
         title.setBounds (r.removeFromTop (34));
@@ -211,6 +215,9 @@ public:
         r.removeFromTop (6);
         status.setBounds (r.removeFromTop (44));
         help.setBounds (r.removeFromBottom (18));
+       #ifdef TULLY_FORCE_UNLICENSED
+        later.setBounds (r.removeFromBottom (30).withSizeKeepingCentre (120, 28)); r.removeFromBottom (4);
+       #endif
         buy.setBounds (r.removeFromBottom (26));
     }
 
@@ -239,7 +246,7 @@ private:
     juce::Rectangle<int> card;
     juce::Label title, info, status, help;
     juce::TextEditor emailBox;
-    juce::TextButton button { "Activate" };
+    juce::TextButton button { "Activate" }, later { "Not now" };
     juce::HyperlinkButton buy;
 };
 
