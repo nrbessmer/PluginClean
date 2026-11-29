@@ -15,7 +15,9 @@
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
 #include <juce_gui_basics/juce_gui_basics.h>
-#include <juce_audio_processors/juce_audio_processors.h>
+#ifndef TULLY_FORCE_UNLICENSED   // the plug-ins need it for their test-harness check; the PluginClean app does not
+ #include <juce_audio_processors/juce_audio_processors.h>
+#endif
 #include <atomic>
 #include "TweetNaclVerify.h"
 
@@ -247,6 +249,7 @@ inline void addActivation (juce::Component& editor)
     if (! licence().ok() && ! licence().check())
         new ActivationOverlay (editor);   // owned by the editor: deletes itself with it, or once activated
 }
+#ifndef TULLY_FORCE_UNLICENSED   // audio helper for the plug-ins only
 
 // Before activation a plug-in passes the sound through untouched - but a plug-in that reports latency must delay that
 // pass-through by the same amount, or the host (which compensates for the latency) plays the track early.
@@ -277,5 +280,6 @@ private:
     juce::AudioBuffer<float> buf;
     int lat = 0, pos = 0;
 };
+#endif
 
 }

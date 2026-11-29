@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PluginClean VERSION 2.1.0)
+project(PluginClean VERSION 2.1.1)
 set(CMAKE_CXX_STANDARD 17)
 if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "" FORCE)
@@ -29,4 +29,4 @@ target_include_directories(PluginClean PRIVATE Source)
 target_compile_definitions(PluginClean PRIVATE TULLY_FORCE_UNLICENSED=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 PLUGINCLEAN_VERSION="${PROJECT_VERSION}"
                            JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:PluginClean,JUCE_PRODUCT_NAME>"
                            JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:PluginClean,JUCE_VERSION>")
-target_link_libraries(PluginClean PRIVATE PluginCleanData juce::juce_gui_extra juce::juce_audio_processors PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+target_link_libraries(PluginClean PRIVATE PluginCleanData juce::juce_gui_extra PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)

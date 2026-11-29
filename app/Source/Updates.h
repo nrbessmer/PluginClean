@@ -21,6 +21,7 @@ namespace pc
         juce::String name, vendor, installed, latest, link, source, todo;
         UpState state = UpState::Unknown;
         bool exact = false;   // from the vendor's own feed, not a web search
+        juce::String manager; // the vendor's updater app, when it is installed on this computer (Update opens it)
     };
 
     inline juce::String upStateName (UpState s)
@@ -57,42 +58,74 @@ namespace pc
     inline bool plausibleVersion (const juce::String& v)
     {
         const auto p = verParts (v);
-        return ! p.empty() && p.size() <= 4 && p[0] < 100 && v.trim().isNotEmpty();
+        // real versions: major < 100, minor < 100, patch < 1000 (a 4th part may be a long build number)
+        return ! p.empty() && p.size() <= 4 && p[0] < 100 && (p.size() < 2 || p[1] < 100) && (p.size() < 3 || p[2] < 1000) && v.trim().isNotEmpty();
     }
 
     //==========================================================================
     // what to do: the vendor's own manager app when there is one, else the installer from the link
-    inline juce::String howToUpdate (const juce::String& vendor, bool hasLink)
+    struct Manager { const char* key; const char* what; const char* app; };
+    inline const Manager* managerFor (const juce::String& vendor)
     {
-        struct M { const char* key; const char* what; };
-        static const M managers[] = {
-            { "nativeinstruments", "Open Native Access and click Update" },
-            { "izotope", "Open Native Access (iZotope is part of Native Instruments) and click Update" },
-            { "arturia", "Open Arturia Software Center and click Update" },
-            { "pluginalliance", "Open the Plugin Alliance Installation Manager and install the update" },
-            { "brainworx", "Open the Plugin Alliance Installation Manager and install the update" },
-            { "waves", "Open Waves Central and update the plug-in" },
-            { "slatedigital", "Open Slate Digital Connect and update" },
-            { "universalaudio", "Open UA Connect and update" },
-            { "uaudio", "Open UA Connect and update" },
-            { "spitfire", "Open the Spitfire Audio app and update" },
-            { "output", "Open Output Hub and update" },
-            { "softube", "Open Softube Central and update" },
-            { "antares", "Open Antares Central and update" },
-            { "landr", "Open the LANDR app and update" },
-            { "kilohearts", "Run the latest Kilohearts Installer" },
-            { "elektron", "Download and run the latest Overbridge installer" },
-            { "eventide", "Update with the Eventide installer from your account" },
-            { "sonible", "Download the update from your sonible account" },
-            { "babyaudio", "Download the new installer from your Baby Audio account" },
-            { "fabfilter", "Download the installer from fabfilter.com/download and run it" },
-            { "tullyedmvibe", "Use your private download link (from your purchase email) to get the new installer, then run it" },
+        static const Manager managers[] = {
+            { "nativeinstruments", "Open Native Access and click Update", "Native Access" },
+            { "izotope", "Open Native Access (iZotope is part of Native Instruments) and click Update", "Native Access" },
+            { "arturia", "Open Arturia Software Center and click Update", "Arturia Software Center" },
+            { "pluginalliance", "Open the Plugin Alliance Installation Manager and install the update", "Plugin Alliance Installation Manager" },
+            { "brainworx", "Open the Plugin Alliance Installation Manager and install the update", "Plugin Alliance Installation Manager" },
+            { "waves", "Open Waves Central and update the plug-in", "Waves Central" },
+            { "slatedigital", "Open Slate Digital Connect and update", "Slate Digital Connect" },
+            { "universalaudio", "Open UA Connect and update", "UA Connect" },
+            { "uaudio", "Open UA Connect and update", "UA Connect" },
+            { "spitfire", "Open the Spitfire Audio app and update", "Spitfire Audio" },
+            { "output", "Open Output Hub and update", "Output Hub" },
+            { "softube", "Open Softube Central and update", "Softube Central" },
+            { "antares", "Open Antares Central and update", "Antares Central" },
+            { "cymatics", "Open Cymatics Hub and update", "Cymatics Hub" },
+            { "minimal", "Open Minimal Hub and update", "Minimal Hub" },
+            { "roli", "Open ROLI Connect and update", "ROLI Connect" },
+            { "landr", "Open the LANDR app and update", "" },
+            { "kilohearts", "Run the latest Kilohearts Installer", "Kilohearts Installer" },
+            { "elektron", "Download and run the latest Overbridge installer", "" },
+            { "eventide", "Update with the Eventide installer from your account", "" },
+            { "sonible", "Download the update from your sonible account", "" },
+            { "babyaudio", "Download the new installer from your Baby Audio account", "" },
+            { "fabfilter", "Download the installer from fabfilter.com/download and run it", "" },
+            { "tullyedmvibe", "Use your private download link (from your purchase email) to get the new installer, then run it", "" },
         };
         const auto v = norm (vendor);
-        juce::String what;
-        for (auto& m : managers) if (v.contains (m.key)) { what = m.what; break; }
+        for (auto& m : managers) if (v.contains (m.key)) return &m;
+        return nullptr;
+    }
+    // where the vendor's updater app is installed, if it is
+    inline juce::File managerApp (const juce::String& vendor)
+    {
+        const auto* m = managerFor (vendor);
+        if (m == nullptr || juce::String (m->app).isEmpty()) return {};
+       #if JUCE_MAC
+        for (auto dir : { juce::File ("/Applications"), juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Applications") })
+        {
+            const auto f = dir.getChildFile (juce::String (m->app) + ".app");
+            if (f.isDirectory()) return f;
+        }
+       #elif JUCE_WINDOWS
+        // Start-menu shortcuts are where Windows installers register their apps
+        for (auto dir : { juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getParentDirectory().getChildFile ("ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
+                          juce::File ("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
+                          juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Microsoft\\Windows\\Start Menu\\Programs") })
+            if (dir.isDirectory())
+                for (const auto& e : juce::RangedDirectoryIterator (dir, true, juce::String (m->app) + ".lnk"))
+                    return e.getFile();
+       #endif
+        return {};
+    }
+    inline juce::String howToUpdate (const juce::String& vendor, bool hasLink)
+    {
+        const auto* m = managerFor (vendor);
+        juce::String what = m ? juce::String (m->what) : juce::String();
         if (what.isEmpty())
             what = hasLink ? "Download the latest installer from the link and run it" : "Look for the update on the vendor's website";
+        if (managerApp (vendor) != juce::File()) what = "Press Update to open " + juce::String (m->app) + " (it is installed), then update the plug-in there";
         return "Quit your DAW. " + what + ", then reopen the DAW and let it rescan plug-ins.";
     }
 
@@ -116,9 +149,24 @@ namespace pc
                   .replace ("&gt;", ">").replace ("&nbsp;", " ").replace ("&#x2F;", "/").trim();
     }
 
-    struct WebResult { juce::String title, snippet, url, host; };
+    struct WebResult { juce::String title, snippet, url, host, path; };
 
     inline juce::String hostOf (const juce::String& url) { return url.fromFirstOccurrenceOf ("://", false, false).upToFirstOccurrenceOf ("/", false, false).replace ("www.", ""); }
+
+    // music-production sites: only these (and the vendor's own site) are used for versions and links
+    inline bool isMusicSite (const juce::String& host)
+    {
+        static const juce::StringArray sites { "kvraudio.com", "pluginboutique.com", "splice.com", "gearspace.com", "gearnews.com", "musicradar.com",
+            "synthanatomy.com", "rekkerd.org", "bedroomproducersblog.com", "audioplugin.deals", "vstbuzz.com", "bestservice.com", "sweetwater.com",
+            "thomann.de", "thomann.co.uk", "thomannmusic.com", "plugins4free.com", "audiopluginsforfree.com", "soundonsound.com", "attackmagazine.com",
+            "musictech.com", "loopmasters.com", "adsrsounds.com", "producerspot.com", "audiodeluxe.com", "jrrshop.com", "pluginfox.com",
+            "plugin-alliance.com", "native-instruments.com", "waves.com", "izotope.com", "arturia.com", "uaudio.com", "softube.com", "fabfilter.com",
+            "valhalladsp.com", "u-he.com", "kilohearts.com", "xferrecords.com", "babyaud.io", "slatedigital.com", "output.com", "spitfireaudio.com",
+            "edmprod.com", "tullyedmvibe.com" };
+        const auto h = host.toLowerCase().replace ("www.", "");
+        for (auto& s : sites) if (h == s || h.endsWith ("." + s)) return true;
+        return false;
+    }
 
     // Brave Search's results page. Returns false when it refused (rate limit / robot check).
     inline bool braveSearch (const juce::String& query, std::vector<WebResult>& out)
@@ -142,6 +190,12 @@ namespace pc
             // the real address, as Brave prints it: "https://babyaud.io > transit"
             r.host = (cite.isNotEmpty() ? cite : r.url).fromFirstOccurrenceOf ("://", false, false).upToFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf ("/", false, false).replace ("www.", "").trim();
             if (r.host.isEmpty()) r.host = hostOf (r.url);
+            if (cite.containsChar (0x203a))
+            {
+                juce::StringArray parts; parts.addTokens (cite.fromFirstOccurrenceOf (juce::String::charToString (0x203a), false, false), juce::String::charToString (0x203a), "");
+                parts.trim(); parts.removeEmptyStrings();
+                r.path = parts.joinIntoString ("/");
+            }
             const int t = block.indexOf ("search-snippet-title");
             if (t >= 0) r.title = htmlText (block.substring (block.indexOf (t, ">") + 1, block.indexOf (t, "</div>")));
             const int sn = block.indexOf ("class=\"content ");
@@ -173,6 +227,7 @@ namespace pc
             pos = te;
             if (r.url.contains ("duckduckgo.com/y.js") || ! r.url.startsWith ("http")) continue;   // ads
             r.host = hostOf (r.url);
+            r.path = r.url.fromFirstOccurrenceOf ("://", false, false).fromFirstOccurrenceOf ("/", false, false).upToFirstOccurrenceOf ("?", false, false);
             out.push_back (r);
         }
         return ! out.empty();
@@ -257,7 +312,7 @@ namespace pc
                 const auto& p = plugins[i];
                 if (progress) progress ((int) i, (int) plugins.size(), p.name);
                 UpdateInfo u; u.name = p.name; u.vendor = p.vendor; u.installed = installedVersion (p);
-                const auto key = p.key() + "|" + u.installed;
+                const auto key = p.key() + "|" + u.installed + "|v2";   // v2: product-page links
                 if (auto c = cache.getProperty (juce::Identifier (key), {}); c.isObject() && now - (juce::int64) c.getProperty ("t", 0) < 7LL * 24 * 3600 * 1000)
                     fromVar (c, u);
                 else if (! checkTully (p, u))
@@ -266,6 +321,7 @@ namespace pc
                     else if (! checkWeb (p, u, cancel)) { blocked = ! cancel; u.state = UpState::Blocked; }
                 }
                 if (u.link.isEmpty()) { u.link = "https://search.brave.com/search?q=" + juce::URL::addEscapeChars (query (p), true); u.source = "web search"; }
+                if (auto app = managerApp (p.vendor); app != juce::File()) u.manager = app.getFullPathName();
                 if (u.todo.isEmpty())
                     u.todo = u.state == UpState::Update ? howToUpdate (p.vendor, true)
                            : u.state == UpState::Current ? juce::String ("Nothing to do.")
@@ -312,7 +368,7 @@ namespace pc
         static juce::String query (const Plugin& p)
         {
             const auto v = cleanVendor (p.vendor), n = productName (p);
-            return "\"" + n + "\" " + (v.isEmpty() || norm (n).contains (norm (v)) ? juce::String() : v + " ") + "plugin latest version";
+            return "\"" + n + "\" " + (v.isEmpty() || norm (n).contains (norm (v)) ? juce::String() : v + " ") + "audio plugin latest version";
         }
 
         void loadTullyFeed()
@@ -383,6 +439,11 @@ namespace pc
             const auto vendorToks = tokens (cleanVendor (p.vendor));
             auto aboutVendor = [&] (const WebResult& r)
             {
+                if (! isMusicSite (r.host))
+                {
+                    const auto hv = norm (r.host);
+                    if (! (vendorKey.length() >= 4 && hv.contains (vendorKey.substring (0, juce::jmin (6, vendorKey.length()))))) return false;   // not music, not the vendor
+                }
                 if (vendorToks.empty()) return true;
                 const auto h = norm (r.host);
                 if (vendorKey.length() >= 4 && h.contains (vendorKey.substring (0, juce::jmin (6, vendorKey.length())))) return true;
@@ -413,15 +474,53 @@ namespace pc
                     if (bestV.isEmpty() || verCompare (v, bestV) > 0) { bestV = v; bestUrl = r.url; bestHost = r.host; }
                 }
             }
-            // link: the vendor's own site when it shows up, else where the version was found, else the first result
-            juce::String vendorUrl, vendorHost;
-            for (auto& r : rs)
+            // link: the plug-in's OWN page - on the vendor's site, with the product named in the address or title; then a
+            // music-production site's page about it; never a home page or an unrelated site when something better is there
+            auto namedIn = [&] (const juce::String& text) { const auto t = norm (text); for (auto& nm : names) { const auto n = norm (nm); if (n.length() >= 3 && t.contains (n)) return true; } return false; };
+            auto isVendorHost = [&] (const WebResult& r) { const auto h = norm (r.host); return vendorKey.length() >= 4 && h.contains (vendorKey.substring (0, juce::jmin (6, vendorKey.length()))); };
+            auto score = [&] (const WebResult& r) -> int
             {
-                const auto h = norm (r.host);
-                if ((vendorKey.length() >= 4 && h.contains (vendorKey.substring (0, juce::jmin (6, vendorKey.length())))) || (norm (p.name).length() >= 5 && h.contains (norm (p.name)))) { vendorUrl = r.url; vendorHost = r.host; break; }
+                int sc = 0;
+                if (isVendorHost (r)) sc += 4; else if (isMusicSite (r.host) && aboutVendor (r)) sc += 1; else return -1;
+                if (namedIn (r.path)) sc += 4;
+                if (namedIn (r.title)) sc += 2;
+                if (r.path.trim().isEmpty()) sc -= 3;   // a home page
+                return sc;
+            };
+            const WebResult* page = nullptr; int bestScore = 0;
+            for (auto& r : rs) { const int sc = score (r); if (sc > bestScore) { bestScore = sc; page = &r; } }
+            // dig: read that page itself for the version - structured data, "Version 2.1.3", the name followed by a version
+            if (page != nullptr && bestScore >= 5 && ! cancel)
+            {
+                juce::String url = page->url;
+                if (url.contains ("search.brave.com") && page->path.isNotEmpty() && ! page->path.containsChar (0x2026))
+                    url = "https://" + page->host + "/" + page->path;   // the real address Brave printed
+                auto html = fetchText (url, 12000);
+                if (html.isNotEmpty())
+                {
+                    juce::StringArray found;
+                    const std::string hs = html.substring (0, 600000).toStdString();
+                    static const std::regex ld (R"rx("softwareVersion"\s*:\s*"v?(\d{1,2}(?:\.\d{1,4}){1,3})")rx");
+                    for (auto it = std::sregex_iterator (hs.begin(), hs.end(), ld); it != std::sregex_iterator(); ++it) found.add ((*it)[1].str());
+                    const auto text = htmlText (html.replace ("<br", " <br").replace ("</p>", " . </p>").replace ("</li>", " . </li>"));
+                    for (auto& nm : names) found.addArray (versionsNear (text, nm));
+                    found.addArray (changelogVersions (text));
+                    const auto inst = verParts (u.installed);
+                    for (auto& v : found)
+                    {
+                        if (! plausibleVersion (v) || (! inst.empty() && verParts (v)[0] > inst[0] + 12)) continue;
+                        if (bestV.isEmpty() || verCompare (v, bestV) > 0) { bestV = v; bestUrl = url; bestHost = page->host; }
+                    }
+                }
+                u.link = url; u.source = page->host;
             }
-            u.link = vendorUrl.isNotEmpty() ? vendorUrl : bestUrl.isNotEmpty() ? bestUrl : (rs.empty() ? juce::String() : rs.front().url);
-            u.source = vendorUrl.isNotEmpty() ? vendorHost : bestUrl.isNotEmpty() ? bestHost : (rs.empty() ? juce::String() : rs.front().host);
+            else
+            {
+                juce::String musicUrl, musicHost;
+                for (auto& r : rs) if (isMusicSite (r.host) && aboutVendor (r) && namedIn (r.title)) { musicUrl = r.url; musicHost = r.host; break; }
+                u.link = page != nullptr ? page->url : bestUrl.isNotEmpty() ? bestUrl : musicUrl;
+                u.source = page != nullptr ? page->host : bestUrl.isNotEmpty() ? bestHost : musicHost;
+            }
             u.latest = bestV;
             if (bestV.isEmpty()) u.state = UpState::Unknown;
             else if (u.installed.isEmpty() || ! plausibleVersion (u.installed)) u.state = UpState::Check;

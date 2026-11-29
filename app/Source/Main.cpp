@@ -191,7 +191,7 @@ public:
         setLookAndFeel (&lnf);
         logo = juce::ImageCache::getFromMemory (BinaryData::TullyLogo_png, BinaryData::TullyLogo_pngSize);
         for (juce::Component* c : std::initializer_list<juce::Component*> { &plugTable, &hitTable, &updTable, &status, &rescanBtn, &nextBtn, &backBtn, &removeBtn,
-                                                                             &dryRun, &vendorBox, &sortBox, &legend, &adminBtn, &title, &updatesBtn, &openBtn, &stopBtn })
+                                                                             &dryRun, &vendorBox, &sortBox, &legend, &adminBtn, &title, &updatesBtn, &openBtn, &stopBtn, &runBtn })
             addAndMakeVisible (c);
         dryRun.setToggleState (true, juce::dontSendNotification);
         dryRun.setTooltip ("Dry run: show what would be removed and touch nothing. Turns itself back on after every real removal.");
@@ -216,6 +216,9 @@ public:
         updatesBtn.onClick = [this] { startUpdateCheck(); };
         stopBtn.onClick = [this] { cancel = true; };
         openBtn.onClick = [this] { for (int i = 0; i < updTable.selection().size(); ++i) openLink (updTable.selection()[i]); };
+        runBtn.setTooltip ("Runs the update for the highlighted plug-ins: opens the vendor's updater app when it is installed (Native Access, Arturia Software Center, Slate Digital Connect...), otherwise the plug-in's page to download the new installer.");
+        runBtn.setColour (juce::TextButton::buttonColourId, neon::Pal::blue);
+        runBtn.onClick = [this] { runUpdates(); };
 
         // updates table
         updTable.rows = [this] { const juce::ScopedLock sl (updLock); return (int) updates.size(); };
@@ -304,7 +307,7 @@ public:
         auto r = bottom;
         if (stage == 1) { nextBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); dryRun.setBounds (r.removeFromRight (100)); r.removeFromRight (8); rescanBtn.setBounds (r.removeFromRight (100));
                           r.removeFromRight (8); updatesBtn.setBounds (r.removeFromRight (170)); }
-        else if (stage == 3) { openBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); stopBtn.setBounds (r.removeFromRight (100)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (100)); }
+        else if (stage == 3) { runBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); openBtn.setBounds (r.removeFromRight (110)); r.removeFromRight (8); stopBtn.setBounds (r.removeFromRight (90)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (90)); }
         else { removeBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); dryRun.setBounds (r.removeFromRight (100)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (100)); }
         r.removeFromRight (8);
         adminBtn.setBounds (r.removeFromRight (190));
@@ -328,7 +331,7 @@ private:
         for (juce::Component* c : std::initializer_list<juce::Component*> { &rescanBtn, &nextBtn, &vendorBox, &sortBox, &updatesBtn }) c->setVisible (s == 1);
         for (juce::Component* c : std::initializer_list<juce::Component*> { &removeBtn }) c->setVisible (s == 2);
         dryRun.setVisible (s != 3); backBtn.setVisible (s != 1); legend.setVisible (s != 1);
-        openBtn.setVisible (s == 3); stopBtn.setVisible (s == 3);
+        openBtn.setVisible (s == 3); stopBtn.setVisible (s == 3); runBtn.setVisible (s == 3);
         legend.setText (s == 3 ? juce::String::fromUTF8 ("amber = update available  \xc2\xb7  green = up to date  \xc2\xb7  blue = check the link  \xc2\xb7  grey = not found.   \"?\" = found by web search: confirm on the link.  Double-click a row to open it.")
                                : juce::String::fromUTF8 ("green = proven  \xc2\xb7  amber = likely  \xc2\xb7  red = shared vendor folder  \xc2\xb7  grey = belongs to a plug-in you keep"), juce::dontSendNotification);
        #if JUCE_WINDOWS
@@ -423,6 +426,28 @@ private:
                                       + juce::String (unk) + " to check by hand" + (cancel ? juce::String ("  (stopped)") : juce::String()), juce::dontSendNotification);
                   },
                   all ? "Checking all " + juce::String (n) + " plug-ins (tick or highlight some first to check only those)..." : "Checking " + juce::String (n) + " plug-in(s)...");
+    }
+    // Update: the vendor's updater app when it is installed, else the plug-in's page (where the new installer is)
+    void runUpdates()
+    {
+        juce::StringArray opened; std::set<juce::String> apps;
+        auto sel = updTable.selection();
+        if (sel.isEmpty())   // nothing highlighted: every row with an update
+        {
+            const juce::ScopedLock sl (updLock);
+            for (int r = 0; r < (int) updates.size(); ++r) if (updates[(size_t) r].state == UpState::Update) sel.addRange ({ r, r + 1 });
+        }
+        if (sel.isEmpty()) { status.setText ("Highlight the plug-ins to update (or run Check for updates first).", juce::dontSendNotification); return; }
+        for (int i = 0; i < sel.size(); ++i)
+        {
+            UpdateInfo u; { const juce::ScopedLock sl (updLock); if (! juce::isPositiveAndBelow (sel[i], (int) updates.size())) continue; u = updates[(size_t) sel[i]]; }
+            if (u.manager.isNotEmpty())
+            {
+                if (apps.insert (u.manager).second && juce::File (u.manager).startAsProcess()) opened.add (juce::File (u.manager).getFileNameWithoutExtension());
+            }
+            else if (u.link.startsWith ("http")) { juce::URL (u.link).launchInDefaultBrowser(); opened.add (u.name); }
+        }
+        status.setText (opened.isEmpty() ? juce::String ("Nothing to open.") : "Opened: " + opened.joinIntoString (", ") + juce::String::fromUTF8 (" \xe2\x80\x94 quit your DAW before installing."), juce::dontSendNotification);
     }
     void openLink (int r)
     {
@@ -606,7 +631,7 @@ private:
     juce::Label status, legend, title;
     juce::TextButton rescanBtn { "Rescan" }, nextBtn { juce::String::fromUTF8 ("Next \xe2\x80\xba") }, backBtn { juce::String::fromUTF8 ("\xe2\x80\xb9 Back") },
                      removeBtn { "Remove" }, adminBtn { "RUN AS ADMINISTRATOR" },
-                     updatesBtn { "Check for updates" }, openBtn { "Open link" }, stopBtn { "Stop" };
+                     updatesBtn { "Check for updates" }, openBtn { "Open link" }, stopBtn { "Stop" }, runBtn { "Update" };
     juce::ToggleButton dryRun { "Dry run" };
     juce::ComboBox vendorBox, sortBox;
     SpaceKey spaceKey;
