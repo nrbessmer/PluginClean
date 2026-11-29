@@ -15,7 +15,7 @@ juce_add_gui_app(PluginClean
     PRODUCT_NAME "PluginClean"
     COMPANY_NAME "Tully EDM Vibe"
     BUNDLE_ID com.TullyEDMVibe.PluginClean
-    ICON_BIG Resources/TullyLogo.png
+    ICON_BIG Resources/TullyIcon.png
     VERSION ${PROJECT_VERSION})
 target_sources(PluginClean PRIVATE Source/Main.cpp)
 if(APPLE)
@@ -26,7 +26,7 @@ else()
   target_link_libraries(PluginClean PRIVATE version shell32 advapi32)
 endif()
 target_include_directories(PluginClean PRIVATE Source)
-target_compile_definitions(PluginClean PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 PLUGINCLEAN_VERSION="${PROJECT_VERSION}"
+target_compile_definitions(PluginClean PRIVATE TULLY_FORCE_UNLICENSED=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 PLUGINCLEAN_VERSION="${PROJECT_VERSION}"
                            JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:PluginClean,JUCE_PRODUCT_NAME>"
                            JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:PluginClean,JUCE_VERSION>")
-target_link_libraries(PluginClean PRIVATE PluginCleanData juce::juce_gui_extra PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+target_link_libraries(PluginClean PRIVATE PluginCleanData juce::juce_gui_extra juce::juce_audio_processors PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)

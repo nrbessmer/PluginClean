@@ -7,6 +7,7 @@
 #include "Scanner.h"
 #include "Trash.h"
 #include "TullyNeon.h"
+#include "TullyLicence.h"
 #include "BinaryData.h"
 
 using namespace pc;
@@ -149,6 +150,7 @@ public:
 
         setSize (1120, 720);
         showStage (1);
+        tully::addActivation (*this);   // purchase activation ($29), the same as the plug-ins
         juce::MessageManager::callAsync ([this] { startScan(); });
     }
     ~MainComponent() override { cancel = true; if (worker.joinable()) worker.join(); stopTimer(); setLookAndFeel (nullptr); }
@@ -339,6 +341,7 @@ private:
 
     void doRemove()
     {
+        if (! tully::licence().ok()) { tully::addActivation (*this); return; }   // scanning is free to look at; removing needs the licence
         juce::Array<juce::File> chosen; juce::int64 total = 0; int risky = 0;
         for (auto& h : hits) if (h.checked) { chosen.add (h.path); total += h.size; if (h.conf == Conf::Shared || h.conf == Conf::Conflict) ++risky; }
         if (chosen.isEmpty()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Nothing ticked", "No files are selected."); return; }
@@ -428,6 +431,7 @@ public:
     bool moreThanOneInstanceAllowed() override { return false; }
     void initialise (const juce::String& cmd) override
     {
+        tully::licence ("PluginClean");
         if (cmd.contains ("--selftest")) { selfTest(); return; }
         if (cmd.contains ("--shot"))
         {   // --shot out.png: the window after a scan, for the product page
