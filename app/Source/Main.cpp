@@ -6,6 +6,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "Scanner.h"
 #include "Trash.h"
+#include "Updates.h"
 #include "TullyNeon.h"
 #include "TullyLicence.h"
 #include "BinaryData.h"
@@ -16,64 +17,158 @@ using namespace pc;
 class Table : public juce::Component, public juce::TableListBoxModel
 {
 public:
-    struct Col { juce::String name; int width; bool stretch; };
+    // how a column reads: Strong = the row's name, Dim = secondary, Num = versions/dates/sizes (right-aligned),
+    // Badge = a coloured status pill, Link = a clickable address
+    enum class Style { Text, Strong, Dim, Num, Badge, Link };
+    struct Col { juce::String name; int width; bool stretch; Style style = Style::Text; };
     std::function<int()> rows;
     std::function<juce::String (int row, int col)> text;
-    std::function<juce::Colour (int row)> colour;
+    std::function<juce::Colour (int row)> colour;       // the row's text colour (Strong / Text columns)
     std::function<bool (int row)> checked;
     std::function<void (int row)> toggle;
     std::function<void (int col, bool fwd)> sort;
     std::function<void (int row, const juce::MouseEvent&)> menu;
+    std::function<juce::Colour (int row)> dot;          // when set, column 1 shows a status dot instead of a tick box
+    std::function<juce::Colour (int row)> badge;        // the colour of Badge columns (falls back to dot, then the row colour)
+    std::function<void (int row)> open;                 // double-click a row
+    int linkColumn = -1;                                // a single click in this column also opens
 
     explicit Table (std::vector<Col> c) : cols (std::move (c))
     {
         box.setModel (this);
-        box.setRowHeight (24);
-        box.setColour (juce::ListBox::backgroundColourId, neon::Pal::night0.withAlpha (0.6f));
+        box.setRowHeight (32);
+        box.setColour (juce::ListBox::backgroundColourId, neon::Pal::night0.withAlpha (0.75f));
+        box.setColour (juce::ListBox::outlineColourId, neon::Pal::edge.withAlpha (0.6f));
+        box.setOutlineThickness (1);
         box.setMultipleSelectionEnabled (true);
+        box.getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, neon::Pal::edge);
+        box.getHorizontalScrollBar().setColour (juce::ScrollBar::thumbColourId, neon::Pal::edge);
         auto& h = box.getHeader();
+        h.setLookAndFeel (&headerLnf);
         for (int i = 0; i < (int) cols.size(); ++i)
             h.addColumn (cols[(size_t) i].name, i + 1, cols[(size_t) i].width, 30, -1,
-                         juce::TableHeaderComponent::defaultFlags | (cols[(size_t) i].stretch ? 0 : 0));
+                         juce::TableHeaderComponent::defaultFlags & ~(i == 0 ? juce::TableHeaderComponent::sortable : 0));
         h.setStretchToFitActive (true);
-        h.setColour (juce::TableHeaderComponent::backgroundColourId, neon::Pal::glassHi);
-        h.setColour (juce::TableHeaderComponent::textColourId, neon::Pal::text);
-        h.setColour (juce::TableHeaderComponent::outlineColourId, neon::Pal::edge);
+        h.setSize (h.getWidth(), 34);
+        box.setHeaderHeight (34);
         addAndMakeVisible (box);
     }
+    ~Table() override { box.getHeader().setLookAndFeel (nullptr); }
     void resized() override { box.setBounds (getLocalBounds()); }
     void refresh() { box.updateContent(); box.repaint(); }
     juce::SparseSet<int> selection() const { return box.getSelectedRows(); }
 
     int getNumRows() override { return rows ? rows() : 0; }
-    void paintRowBackground (juce::Graphics& g, int row, int, int, bool sel) override
+    void paintRowBackground (juce::Graphics& g, int row, int w, int h, bool sel) override
     {
-        g.fillAll (sel ? neon::Pal::blue.withAlpha (0.28f) : (row % 2 ? juce::Colours::white.withAlpha (0.025f) : juce::Colours::transparentBlack));
+        g.fillAll (row % 2 ? juce::Colour (0xff1a212b) : juce::Colour (0xff151b23));
+        if (sel)
+        {
+            g.fillAll (neon::Pal::blue.withAlpha (0.24f));
+            g.setColour (neon::Pal::blue); g.fillRect (0, 0, 3, h);
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.05f)); g.fillRect (0, h - 1, w, 1);
     }
     void paintCell (juce::Graphics& g, int row, int col, int w, int h, bool) override
     {
+        if (col == 1 && dot)
+        {
+            g.setColour (dot (row)); g.fillEllipse (juce::Rectangle<float> (10, 10).withCentre ({ w * 0.5f, h * 0.5f }));
+            return;
+        }
         if (col == 1)
         {
             const bool on = checked && checked (row);
-            auto b = juce::Rectangle<float> (14, 14).withCentre ({ w * 0.5f, h * 0.5f });
-            g.setColour (on ? neon::Pal::blue : neon::Pal::night0); g.fillRoundedRectangle (b, 3.0f);
-            g.setColour (on ? juce::Colours::white.withAlpha (0.4f) : neon::Pal::edge); g.drawRoundedRectangle (b, 3.0f, 1.0f);
-            if (on) { juce::Path t; t.startNewSubPath (b.getX() + 3, b.getCentreY()); t.lineTo (b.getX() + 6, b.getBottom() - 3.5f); t.lineTo (b.getRight() - 3, b.getY() + 3.5f);
-                      g.setColour (juce::Colours::white); g.strokePath (t, juce::PathStrokeType (1.8f)); }
+            auto b = juce::Rectangle<float> (16, 16).withCentre ({ w * 0.5f, h * 0.5f });
+            g.setColour (on ? neon::Pal::blue : neon::Pal::night0); g.fillRoundedRectangle (b, 4.0f);
+            g.setColour (on ? juce::Colours::white.withAlpha (0.45f) : neon::Pal::edge.brighter (0.2f)); g.drawRoundedRectangle (b, 4.0f, 1.2f);
+            if (on) { juce::Path t; t.startNewSubPath (b.getX() + 3.5f, b.getCentreY()); t.lineTo (b.getX() + 7, b.getBottom() - 4); t.lineTo (b.getRight() - 3.5f, b.getY() + 4);
+                      g.setColour (juce::Colours::white); g.strokePath (t, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)); }
             return;
         }
-        g.setColour (colour ? colour (row) : neon::Pal::text);
-        g.setFont (neon::font (13.0f));
-        g.drawText (text ? text (row, col) : juce::String(), 6, 0, w - 8, h, juce::Justification::centredLeft, true);
+        const auto s = text ? text (row, col) : juce::String();
+        const auto style = juce::isPositiveAndBelow (col - 1, (int) cols.size()) ? cols[(size_t) col - 1].style : Style::Text;
+        const auto rowColour = colour ? colour (row) : neon::Pal::text;
+        const int pad = 10;
+        switch (style)
+        {
+            case Style::Badge:
+            {
+                if (s.isEmpty()) return;
+                const auto c = badge ? badge (row) : dot ? dot (row) : rowColour;
+                const auto f = neon::font (12.0f, "Demi Bold");
+                const float tw = juce::jmin ((float) w - 2 * pad, juce::GlyphArrangement::getStringWidth (f, s) + 18.0f);
+                auto b = juce::Rectangle<float> ((float) pad - 2, (h - 20) * 0.5f, tw, 20.0f);
+                g.setColour (c.withAlpha (0.16f)); g.fillRoundedRectangle (b, 10.0f);
+                g.setColour (c.withAlpha (0.55f)); g.drawRoundedRectangle (b, 10.0f, 1.0f);
+                g.setColour (c.brighter (0.15f)); g.setFont (f);
+                g.drawText (s, b.reduced (8, 0), juce::Justification::centred, true);
+                return;
+            }
+            case Style::Num:
+                g.setColour (rowColour == neon::Pal::text ? neon::Pal::text.withAlpha (0.85f) : rowColour);
+                g.setFont (neon::font (13.0f, "Medium"));
+                g.drawText (s, pad, 0, w - 2 * pad, h, juce::Justification::centredRight, true);
+                return;
+            case Style::Link:
+                g.setColour (neon::Pal::blue.brighter (0.5f)); g.setFont (neon::font (13.0f, "Medium"));
+                g.drawText (s, pad, 0, w - 2 * pad, h, juce::Justification::centredLeft, true);
+                return;
+            case Style::Dim:
+                g.setColour (neon::Pal::dim); g.setFont (neon::font (13.0f, "Regular"));
+                g.drawText (s, pad, 0, w - 2 * pad, h, juce::Justification::centredLeft, true);
+                return;
+            case Style::Strong:
+                g.setColour (rowColour); g.setFont (neon::font (14.0f, "Demi Bold"));
+                g.drawText (s, pad, 0, w - 2 * pad, h, juce::Justification::centredLeft, true);
+                return;
+            case Style::Text:
+            default:
+                g.setColour (rowColour); g.setFont (neon::font (13.5f, "Medium"));
+                g.drawText (s, pad, 0, w - 2 * pad, h, juce::Justification::centredLeft, true);
+                return;
+        }
     }
     void cellClicked (int row, int col, const juce::MouseEvent& e) override
     {
         if (e.mods.isPopupMenu()) { if (menu) menu (row, e); return; }
+        if (col == linkColumn && open) { open (row); return; }
         if (col == 1 && toggle) { toggle (row); refresh(); }
     }
+    void cellDoubleClicked (int row, int, const juce::MouseEvent&) override { if (open) open (row); }
+    juce::String getCellTooltip (int row, int col) override { return text && col > 1 ? text (row, col) : juce::String(); }
     void sortOrderChanged (int col, bool fwd) override { if (sort) sort (col, fwd); refresh(); }
     void returnKeyPressed (int) override {}
     void deleteKeyPressed (int) override {}
+
+    // the column header: quiet, upper-case, tracked labels on a solid strip, with a sort arrow
+    struct HeaderLnf : public neon::LookAndFeel
+    {
+        HeaderLnf() : neon::LookAndFeel (neon::Pal::blue) {}
+        void drawTableHeaderBackground (juce::Graphics& g, juce::TableHeaderComponent& h) override
+        {
+            g.fillAll (juce::Colour (0xff232c38));
+            g.setColour (neon::Pal::edge); g.fillRect (0, h.getHeight() - 1, h.getWidth(), 1);
+        }
+        void drawTableHeaderColumn (juce::Graphics& g, juce::TableHeaderComponent&, const juce::String& name, int, int w, int h,
+                                    bool over, bool, int flags) override
+        {
+            if (over) g.fillAll (juce::Colours::white.withAlpha (0.04f));
+            g.setColour (juce::Colours::white.withAlpha (0.06f)); g.fillRect (w - 1, 8, 1, h - 16);
+            auto area = juce::Rectangle<int> (10, 0, w - 20, h);
+            if ((flags & (juce::TableHeaderComponent::sortedForwards | juce::TableHeaderComponent::sortedBackwards)) != 0)
+            {
+                juce::Path p; const auto a = area.removeFromRight (12).toFloat().withSizeKeepingCentre (8, 5);
+                if ((flags & juce::TableHeaderComponent::sortedForwards) != 0) p.addTriangle (a.getX(), a.getBottom(), a.getRight(), a.getBottom(), a.getCentreX(), a.getY());
+                else p.addTriangle (a.getX(), a.getY(), a.getRight(), a.getY(), a.getCentreX(), a.getBottom());
+                g.setColour (neon::Pal::blue.brighter (0.4f)); g.fillPath (p);
+            }
+            g.setColour (neon::Pal::dim.brighter (0.25f));
+            g.setFont (neon::font (11.5f, "Demi Bold").withExtraKerningFactor (0.08f));
+            g.drawText (name.toUpperCase(), area, juce::Justification::centredLeft, true);
+        }
+    };
+    HeaderLnf headerLnf;
     juce::TableListBox box;
 private:
     std::vector<Col> cols;
@@ -84,15 +179,19 @@ class MainComponent : public juce::Component, private juce::Timer
 {
 public:
     MainComponent()
-        : plugTable ({ { juce::String::fromUTF8 ("\xe2\x9c\x93"), 40, false }, { "Plug-in", 250, true }, { "Vendor", 190, false },
-                       { "Function", 240, true }, { "Formats", 140, false }, { "Date", 105, false } }),
-          hitTable ({ { juce::String::fromUTF8 ("\xe2\x9c\x93"), 40, false }, { "Type", 100, false }, { "Match", 80, false },
-                      { "Path", 430, true }, { "Size", 90, false }, { "Why", 280, true } })
+        : plugTable ({ { "", 44, false }, { "Plug-in", 240, true, Table::Style::Strong }, { "Vendor", 180, false, Table::Style::Dim },
+                       { "Function", 220, true, Table::Style::Dim }, { "Formats", 130, false }, { "Version", 100, false, Table::Style::Num },
+                       { "Date", 105, false, Table::Style::Num } }),
+          hitTable ({ { "", 44, false }, { "Type", 100, false, Table::Style::Dim }, { "Match", 96, false, Table::Style::Badge },
+                      { "Path", 430, true, Table::Style::Text }, { "Size", 90, false, Table::Style::Num }, { "Why", 280, true, Table::Style::Dim } }),
+          updTable ({ { "", 34, false }, { "Plug-in", 190, true, Table::Style::Strong }, { "Vendor", 140, false, Table::Style::Dim },
+                      { "Installed", 90, false, Table::Style::Num }, { "Latest", 90, false, Table::Style::Num },
+                      { "Status", 160, false, Table::Style::Badge }, { "Link", 170, false, Table::Style::Link }, { "What to do", 420, true, Table::Style::Dim } })
     {
         setLookAndFeel (&lnf);
         logo = juce::ImageCache::getFromMemory (BinaryData::TullyLogo_png, BinaryData::TullyLogo_pngSize);
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &plugTable, &hitTable, &status, &rescanBtn, &nextBtn, &backBtn, &removeBtn,
-                                                                             &dryRun, &vendorBox, &sortBox, &legend, &adminBtn, &title })
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &plugTable, &hitTable, &updTable, &status, &rescanBtn, &nextBtn, &backBtn, &removeBtn,
+                                                                             &dryRun, &vendorBox, &sortBox, &legend, &adminBtn, &title, &updatesBtn, &openBtn, &stopBtn })
             addAndMakeVisible (c);
         dryRun.setToggleState (true, juce::dontSendNotification);
         dryRun.setTooltip ("Dry run: show what would be removed and touch nothing. Turns itself back on after every real removal.");
@@ -102,7 +201,7 @@ public:
         title.setFont (neon::font (15.0f, "Demi Bold")); title.setColour (juce::Label::textColourId, neon::Pal::text);
         sortBox.addItemList ({ "Alphabetical", "By function", "By vendor", "Newest first" }, 1);
         sortBox.setSelectedId (1, juce::dontSendNotification);
-        sortBox.onChange = [this] { const int c[] = { 2, 4, 3, 6 }; sortPlugins (c[sortBox.getSelectedId() - 1], sortBox.getSelectedId() != 4); plugTable.refresh(); };
+        sortBox.onChange = [this] { const int c[] = { 2, 4, 3, 7 }; sortPlugins (c[sortBox.getSelectedId() - 1], sortBox.getSelectedId() != 4); plugTable.refresh(); };
         vendorBox.setTextWhenNothingSelected ("Select all by vendor...");
         vendorBox.onChange = [this] { const auto v = vendorBox.getText().upToLastOccurrenceOf ("  (", false, false); vendorBox.setSelectedId (0, juce::dontSendNotification); if (v.isNotEmpty()) setVendor (v, true); };
         rescanBtn.onClick = [this] { startScan(); };
@@ -113,6 +212,33 @@ public:
         adminBtn.onClick = [] { if (relaunchElevated()) juce::JUCEApplication::quit(); };
         removeBtn.setColour (juce::TextButton::buttonColourId, neon::Pal::pink.withAlpha (0.75f));
         nextBtn.setColour (juce::TextButton::buttonColourId, neon::Pal::blue);
+        updatesBtn.setTooltip ("Searches the web for the newest version of each ticked plug-in (or every plug-in when none is ticked), and says what to do to update.");
+        updatesBtn.onClick = [this] { startUpdateCheck(); };
+        stopBtn.onClick = [this] { cancel = true; };
+        openBtn.onClick = [this] { for (int i = 0; i < updTable.selection().size(); ++i) openLink (updTable.selection()[i]); };
+
+        // updates table
+        updTable.rows = [this] { const juce::ScopedLock sl (updLock); return (int) updates.size(); };
+        updTable.dot = [this] (int r) -> juce::Colour
+        {
+            const juce::ScopedLock sl (updLock);
+            if (! juce::isPositiveAndBelow (r, (int) updates.size())) return neon::Pal::dim;
+            switch (updates[(size_t) r].state) { case UpState::Update: return neon::Pal::amber; case UpState::Current: return neon::Pal::green; case UpState::Check: return neon::Pal::blue; default: return neon::Pal::dim; }
+        };
+        updTable.colour = [this] (int r) { const juce::ScopedLock sl (updLock); return juce::isPositiveAndBelow (r, (int) updates.size()) && updates[(size_t) r].state == UpState::Update ? neon::Pal::amber : neon::Pal::text; };
+        updTable.text = [this] (int r, int c) -> juce::String
+        {
+            const juce::ScopedLock sl (updLock);
+            if (! juce::isPositiveAndBelow (r, (int) updates.size())) return {};
+            const auto& u = updates[(size_t) r];
+            const auto dash = juce::String::fromUTF8 ("\xe2\x80\x94");
+            switch (c) { case 2: return u.name; case 3: return u.vendor; case 4: return u.installed.isEmpty() ? dash : u.installed;
+                         case 5: return u.latest.isEmpty() ? dash : u.latest + (u.exact ? "" : "?");
+                         case 6: return upStateName (u.state); case 7: return u.source.isNotEmpty() ? u.source : hostOf (u.link); case 8: return u.todo; default: return {}; }
+        };
+        updTable.open = [this] (int r) { openLink (r); };
+        updTable.linkColumn = 7;
+        updTable.sort = [this] (int c, bool fwd) { sortUpdates (c, fwd); };
 
         // plug-in table
         plugTable.rows = [this] { return (int) plugins.size(); };
@@ -123,7 +249,8 @@ public:
         {
             if (! juce::isPositiveAndBelow (r, (int) plugins.size())) return {};
             const auto& p = plugins[(size_t) r];
-            switch (c) { case 2: return p.name; case 3: return p.vendor; case 4: return p.purpose; case 5: return p.formats(); case 6: return p.dateStr(); default: return {}; }
+            switch (c) { case 2: return p.name; case 3: return p.vendor; case 4: return p.purpose; case 5: return p.formats();
+                         case 6: return UpdateChecker::installedVersion (p); case 7: return p.dateStr(); default: return {}; }
         };
         plugTable.sort = [this] (int c, bool fwd) { sortPlugins (c, fwd); };
         plugTable.menu = [this] (int r, const juce::MouseEvent&) { rowMenu (r); };
@@ -134,7 +261,7 @@ public:
         hitTable.rows = [this] { return (int) hits.size(); };
         hitTable.checked = [this] (int r) { return juce::isPositiveAndBelow (r, (int) hits.size()) && hits[(size_t) r].checked; };
         hitTable.toggle = [this] (int r) { toggleHit (r); };
-        hitTable.colour = [this] (int r) -> juce::Colour
+        hitTable.badge = [this] (int r) -> juce::Colour
         {
             if (! juce::isPositiveAndBelow (r, (int) hits.size())) return neon::Pal::text;
             switch (hits[(size_t) r].conf) { case Conf::Exact: return neon::Pal::green; case Conf::Likely: return neon::Pal::amber; case Conf::Shared: return juce::Colour (0xffff6b6b); default: return neon::Pal::dim; }
@@ -170,11 +297,14 @@ public:
         auto bottom = b.removeFromBottom (32); b.removeFromBottom (8);
         panel = b;
         title.setBounds (top.removeFromLeft (220));
-        if (stage == 1) { vendorBox.setBounds (top.removeFromRight (280)); top.removeFromRight (10); sortBox.setBounds (top.removeFromRight (160)); }
+        if (stage == 3) legend.setBounds (top);
+        else if (stage == 1) { vendorBox.setBounds (top.removeFromRight (280)); top.removeFromRight (10); sortBox.setBounds (top.removeFromRight (160)); }
         else legend.setBounds (top);
-        plugTable.setBounds (b.reduced (6)); hitTable.setBounds (b.reduced (6));
+        plugTable.setBounds (b.reduced (6)); hitTable.setBounds (b.reduced (6)); updTable.setBounds (b.reduced (6));
         auto r = bottom;
-        if (stage == 1) { nextBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); dryRun.setBounds (r.removeFromRight (100)); r.removeFromRight (8); rescanBtn.setBounds (r.removeFromRight (100)); }
+        if (stage == 1) { nextBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); dryRun.setBounds (r.removeFromRight (100)); r.removeFromRight (8); rescanBtn.setBounds (r.removeFromRight (100));
+                          r.removeFromRight (8); updatesBtn.setBounds (r.removeFromRight (170)); }
+        else if (stage == 3) { openBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); stopBtn.setBounds (r.removeFromRight (100)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (100)); }
         else { removeBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); dryRun.setBounds (r.removeFromRight (100)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (100)); }
         r.removeFromRight (8);
         adminBtn.setBounds (r.removeFromRight (190));
@@ -194,16 +324,20 @@ private:
     void showStage (int s)
     {
         stage = s;
-        plugTable.setVisible (s == 1); hitTable.setVisible (s == 2);
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &rescanBtn, &nextBtn, &vendorBox, &sortBox }) c->setVisible (s == 1);
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &backBtn, &removeBtn, &legend }) c->setVisible (s == 2);
+        plugTable.setVisible (s == 1); hitTable.setVisible (s == 2); updTable.setVisible (s == 3);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &rescanBtn, &nextBtn, &vendorBox, &sortBox, &updatesBtn }) c->setVisible (s == 1);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &removeBtn }) c->setVisible (s == 2);
+        dryRun.setVisible (s != 3); backBtn.setVisible (s != 1); legend.setVisible (s != 1);
+        openBtn.setVisible (s == 3); stopBtn.setVisible (s == 3);
+        legend.setText (s == 3 ? juce::String::fromUTF8 ("amber = update available  \xc2\xb7  green = up to date  \xc2\xb7  blue = check the link  \xc2\xb7  grey = not found.   \"?\" = found by web search: confirm on the link.  Double-click a row to open it.")
+                               : juce::String::fromUTF8 ("green = proven  \xc2\xb7  amber = likely  \xc2\xb7  red = shared vendor folder  \xc2\xb7  grey = belongs to a plug-in you keep"), juce::dontSendNotification);
        #if JUCE_WINDOWS
         adminBtn.setVisible (! isElevated());
        #else
         adminBtn.setVisible (false);
        #endif
-        title.setText (s == 1 ? "Installed plug-ins" : "Files to remove", juce::dontSendNotification);
-        if (s == 1) { refreshVendors(); updateStatus(); } else updateHitStatus();
+        title.setText (s == 1 ? "Installed plug-ins" : s == 2 ? "Files to remove" : "Updates", juce::dontSendNotification);
+        if (s == 1) { refreshVendors(); updateStatus(); } else if (s == 2) updateHitStatus();
         resized(); repaint();
     }
 
@@ -211,7 +345,7 @@ private:
     void runAsync (std::function<void()> work, std::function<void()> done, const juce::String& first)
     {
         if (busy) return;
-        busy = true; cancel = false; status.setText (first, juce::dontSendNotification);
+        busy = true; cancel = false; setProgress ({}); status.setText (first, juce::dontSendNotification);
         if (worker.joinable()) worker.join();
         onDone = std::move (done);
         worker = std::thread ([this, work] { work(); finished = true; });
@@ -220,6 +354,7 @@ private:
     void timerCallback() override
     {
         { const juce::ScopedLock sl (progLock); if (progressText.isNotEmpty()) status.setText (progressText, juce::dontSendNotification); }
+        if (stage == 3 && updDirty.exchange (false)) updTable.refresh();
         if (finished.exchange (false)) { stopTimer(); if (worker.joinable()) worker.join(); busy = false; if (onDone) onDone(); }
     }
     void setProgress (const juce::String& s) { const juce::ScopedLock sl (progLock); progressText = s; }
@@ -228,7 +363,7 @@ private:
     {
         auto result = std::make_shared<std::vector<Plugin>>();
         runAsync ([this, result] { *result = scan ([this] (const juce::String& s) { setProgress (s); }, cancel); },
-                  [this, result] { plugins = std::move (*result); sortPlugins (2, true); showStage (1); }, "Scanning plug-in folders...");
+                  [this, result] { plugins = std::move (*result); sortPlugins (2, true); showStage (1); plugTable.refresh(); }, "Scanning plug-in folders...");
     }
 
     void startSweep()
@@ -247,6 +382,67 @@ private:
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Short names",
             "These names are too short to match support files reliably:\n\n" + weak.joinIntoString (", ") + "\n\nOnly the plug-in bundles themselves will be found. Continue?",
             "Continue", "Cancel", this, juce::ModalCallbackFunction::create ([go] (int r) { if (r == 1) go(); }));
+    }
+
+    // ---- updates
+    void startUpdateCheck()
+    {
+        auto list = std::make_shared<std::vector<Plugin>>();
+        for (auto& p : plugins) if (p.checked) list->push_back (p);
+        if (list->empty())   // nothing ticked: the highlighted rows
+            for (int i = 0; i < plugTable.selection().size(); ++i)
+                if (const int r = plugTable.selection()[i]; juce::isPositiveAndBelow (r, (int) plugins.size())) list->push_back (plugins[(size_t) r]);
+        const bool all = list->empty();
+        if (all) *list = plugins;
+        if (list->empty()) return;
+        const int n = (int) list->size();
+        if (n > 20 && ! confirmedLong)
+        {
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Check " + juce::String (n) + " plug-ins?",
+                "Each plug-in is one web search, and searches are paced so the search sites keep answering: checking " + juce::String (n)
+                + " plug-ins takes about " + juce::String (juce::jmax (1, n * 8 / 60)) + " minutes. You can keep using your computer, and press Stop at any time: finished rows are remembered for a week, so the next check carries on where this one stopped.\n\n"
+                  "To check only some, tick or highlight them first.",
+                "Check all", "Cancel", this, juce::ModalCallbackFunction::create ([this] (int r) { if (r == 1) { confirmedLong = true; startUpdateCheck(); confirmedLong = false; } }));
+            return;
+        }
+        { const juce::ScopedLock sl (updLock); updates.clear(); }
+        showStage (3); updTable.refresh();
+        runAsync ([this, list]
+                  {
+                      UpdateChecker uc;
+                      uc.note = [this] (const juce::String& s) { setProgress (s); };
+                      uc.run (*list, [this] (int i, int total, const juce::String& nm) { setProgress ("Checking " + juce::String (i + 1) + " of " + juce::String (total) + ": " + nm + "..."); },
+                              [this] (const UpdateInfo& u) { const juce::ScopedLock sl (updLock); updates.push_back (u); updDirty = true; }, cancel);
+                  },
+                  [this, all]
+                  {
+                      sortUpdates (1, true); updTable.refresh();
+                      int up = 0, cur = 0, unk = 0; { const juce::ScopedLock sl (updLock); for (auto& u : updates) { up += u.state == UpState::Update; cur += u.state == UpState::Current; unk += u.state != UpState::Update && u.state != UpState::Current; } }
+                      setProgress ({});
+                      status.setText (juce::String (up) + " update(s) available  " + juce::String::fromUTF8 ("\xc2\xb7  ") + juce::String (cur) + " up to date  " + juce::String::fromUTF8 ("\xc2\xb7  ")
+                                      + juce::String (unk) + " to check by hand" + (cancel ? juce::String ("  (stopped)") : juce::String()), juce::dontSendNotification);
+                  },
+                  all ? "Checking all " + juce::String (n) + " plug-ins (tick or highlight some first to check only those)..." : "Checking " + juce::String (n) + " plug-in(s)...");
+    }
+    void openLink (int r)
+    {
+        juce::String link; { const juce::ScopedLock sl (updLock); if (juce::isPositiveAndBelow (r, (int) updates.size())) link = updates[(size_t) r].link; }
+        if (link.startsWith ("https://") || link.startsWith ("http://")) juce::URL (link).launchInDefaultBrowser();
+    }
+    void sortUpdates (int col, bool fwd)
+    {
+        const juce::ScopedLock sl (updLock);
+        auto ord = [] (UpState s) { return s == UpState::Update ? 0 : s == UpState::Check ? 1 : s == UpState::Current ? 3 : 2; };
+        auto lt = [&] (const UpdateInfo& a, const UpdateInfo& b)
+        {
+            switch (col)
+            {
+                case 2: return a.name.compareIgnoreCase (b.name) < 0;
+                case 3: return a.vendor.compareIgnoreCase (b.vendor) != 0 ? a.vendor.compareIgnoreCase (b.vendor) < 0 : a.name.compareIgnoreCase (b.name) < 0;
+                default: return ord (a.state) != ord (b.state) ? ord (a.state) < ord (b.state) : a.name.compareIgnoreCase (b.name) < 0;
+            }
+        };
+        std::stable_sort (updates.begin(), updates.end(), [&] (const UpdateInfo& a, const UpdateInfo& b) { return fwd ? lt (a, b) : lt (b, a); });
     }
 
     // ---- selection
@@ -292,7 +488,8 @@ private:
                 case 3: return a.vendor.compareIgnoreCase (b.vendor) != 0 ? a.vendor.compareIgnoreCase (b.vendor) < 0 : a.name.compareIgnoreCase (b.name) < 0;
                 case 4: return a.purpose.compareIgnoreCase (b.purpose) != 0 ? a.purpose.compareIgnoreCase (b.purpose) < 0 : a.name.compareIgnoreCase (b.name) < 0;
                 case 5: return a.formats() != b.formats() ? a.formats() < b.formats() : a.name.compareIgnoreCase (b.name) < 0;
-                case 6: return a.modified < b.modified;
+                case 7: return a.modified < b.modified;
+                case 6: return verCompare (UpdateChecker::installedVersion (a), UpdateChecker::installedVersion (b)) < 0;
                 default: return a.name.compareIgnoreCase (b.name) < 0;
             }
         };
@@ -405,16 +602,19 @@ private:
     neon::LookAndFeel lnf { neon::Pal::blue };
     neon::BackdropCache backdrop;
     juce::Image logo;
-    Table plugTable, hitTable;
+    Table plugTable, hitTable, updTable;
     juce::Label status, legend, title;
     juce::TextButton rescanBtn { "Rescan" }, nextBtn { juce::String::fromUTF8 ("Next \xe2\x80\xba") }, backBtn { juce::String::fromUTF8 ("\xe2\x80\xb9 Back") },
-                     removeBtn { "Remove" }, adminBtn { "RUN AS ADMINISTRATOR" };
+                     removeBtn { "Remove" }, adminBtn { "RUN AS ADMINISTRATOR" },
+                     updatesBtn { "Check for updates" }, openBtn { "Open link" }, stopBtn { "Stop" };
     juce::ToggleButton dryRun { "Dry run" };
     juce::ComboBox vendorBox, sortBox;
     SpaceKey spaceKey;
     juce::Rectangle<int> panel;
     std::vector<Plugin> plugins;
     std::vector<Hit> hits;
+    std::vector<UpdateInfo> updates; juce::CriticalSection updLock; std::atomic<bool> updDirty { false };
+    bool confirmedLong = false;
     int stage = 1;
     std::thread worker;
     std::atomic<bool> busy { false }, finished { false }, cancel { false };
@@ -468,6 +668,18 @@ public:
             printf ("sweep for '%s': %d candidates\n", pick.toRawUTF8(), (int) hs.size());
             for (auto& h : hs) printf ("  [%s] %-8s %-9s %s  (%s)\n", h.checked ? "x" : " ", h.kind.toRawUTF8(), pc::confName (h.conf).toRawUTF8(), h.path.getFullPathName().toRawUTF8(), h.reason.toRawUTF8());
         }
+        const auto upd = juce::SystemStats::getEnvironmentVariable ("PC_UPDATES", "");
+        if (upd.isNotEmpty())
+        {
+            std::vector<pc::Plugin> sel;
+            for (auto& p : ps) for (auto w : juce::StringArray::fromTokens (upd, ",", ""))
+                if (w == "*" || p.name.containsIgnoreCase (w) || p.vendor.containsIgnoreCase (w)) { sel.push_back (p); break; }
+            pc::UpdateChecker uc;
+            for (auto& u : uc.run (sel, {}, {}, c))
+                printf ("  %-26s %-22s installed %-10s latest %-10s %-18s %s\n      %s\n", u.name.toRawUTF8(), u.vendor.substring (0, 22).toRawUTF8(), u.installed.toRawUTF8(),
+                        u.latest.toRawUTF8(), pc::upStateName (u.state).toRawUTF8(), u.link.toRawUTF8(), u.todo.toRawUTF8());
+        }
+        fflush (stdout);
         setApplicationReturnValue (0); quit();
     }
 

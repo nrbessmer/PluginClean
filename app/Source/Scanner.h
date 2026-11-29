@@ -14,7 +14,7 @@
 namespace pc
 {
     //==========================================================================
-    struct SubBundle { juce::File path; juce::String fmt, name, rawName, bundleId; };
+    struct SubBundle { juce::File path; juce::String fmt, name, rawName, bundleId, version; };
 
     struct Plugin
     {
@@ -205,7 +205,7 @@ namespace pc
 
     //==========================================================================
     // metadata
-    struct Meta { juce::String vendor = "Unknown", name, purpose = juce::String::fromUTF8 ("\xe2\x80\x94"), bundleId; };
+    struct Meta { juce::String vendor = "Unknown", name, purpose = juce::String::fromUTF8 ("\xe2\x80\x94"), bundleId, version; };
 
     juce::var readPlist (const juce::File& bundle);                  // Platform.cpp (Mac: Info.plist via plutil-free XML or binary)
     Meta readWindowsMeta (const juce::File& pluginFile);             // Platform.cpp (Windows: moduleinfo.json / version resource)
@@ -245,6 +245,8 @@ namespace pc
             }
         }
         m.bundleId = pl.getProperty ("CFBundleIdentifier", "").toString();
+        m.version = pl.getProperty ("CFBundleShortVersionString", "").toString().trim();
+        if (m.version.isEmpty()) m.version = pl.getProperty ("CFBundleVersion", "").toString().trim();
         if (m.vendor == "Unknown")
         {
             const auto parts = juce::StringArray::fromTokens (m.bundleId, ".", "");
@@ -298,7 +300,7 @@ namespace pc
                 if (progress) progress ("Reading " + f.getFileName());
                 auto fmt = fmtOfExt (f.getFileExtension()); if (fmt.isEmpty()) fmt = r.kind;
                 const auto m = metaFor (f, fmt, r);
-                S s; s.b.path = f; s.b.fmt = fmt; s.b.rawName = m.name; s.b.name = stripVendor (m.name, m.vendor); s.b.bundleId = m.bundleId;
+                S s; s.b.path = f; s.b.fmt = fmt; s.b.rawName = m.name; s.b.name = stripVendor (m.name, m.vendor); s.b.bundleId = m.bundleId; s.b.version = m.version;
                 s.vendor = m.vendor; s.purpose = m.purpose; s.t = newestMtime (f);
                 subs.push_back (s);
             });

@@ -51,6 +51,7 @@ namespace pc
                     }
             m.bundleId = j.getProperty ("Factory Info", {}).getProperty ("URL", "").toString();
             m.bundleId = {};   // a URL is not an identity: keep grouping by vendor|name
+            m.version = j.getProperty ("Version", "").toString().trim();
         }
         // the binary's version resource: CompanyName / ProductName
         juce::File bin = f;
@@ -63,6 +64,8 @@ namespace pc
         {
             if (m.vendor.isEmpty() || m.vendor == "Unknown") { const auto c = versionString (bin, L"CompanyName"); if (c.isNotEmpty()) m.vendor = c; }
             if (m.name.isEmpty()) m.name = versionString (bin, L"ProductName");
+            if (m.version.isEmpty()) m.version = versionString (bin, L"ProductVersion").replaceCharacter (',', '.').removeCharacters (" ");
+            if (m.version.isEmpty()) m.version = versionString (bin, L"FileVersion").replaceCharacter (',', '.').removeCharacters (" ");
         }
         if (m.vendor.isEmpty()) m.vendor = "Unknown";
         return m;
