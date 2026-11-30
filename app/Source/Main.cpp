@@ -309,6 +309,7 @@ public:
                           r.removeFromRight (8); updatesBtn.setBounds (r.removeFromRight (170)); }
         else if (stage == 3) { runBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); openBtn.setBounds (r.removeFromRight (110)); r.removeFromRight (8); stopBtn.setBounds (r.removeFromRight (90)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (90)); }
         else { removeBtn.setBounds (r.removeFromRight (120)); r.removeFromRight (12); dryRun.setBounds (r.removeFromRight (100)); r.removeFromRight (8); backBtn.setBounds (r.removeFromRight (100)); }
+        if (stage != 3) { r.removeFromRight (8); stopBtn.setBounds (r.removeFromRight (90)); }   // shown while a scan / search runs
         r.removeFromRight (8);
         adminBtn.setBounds (r.removeFromRight (190));
         status.setBounds (r);
@@ -331,7 +332,7 @@ private:
         for (juce::Component* c : std::initializer_list<juce::Component*> { &rescanBtn, &nextBtn, &vendorBox, &sortBox, &updatesBtn }) c->setVisible (s == 1);
         for (juce::Component* c : std::initializer_list<juce::Component*> { &removeBtn }) c->setVisible (s == 2);
         dryRun.setVisible (s != 3); backBtn.setVisible (s != 1); legend.setVisible (s != 1);
-        openBtn.setVisible (s == 3); stopBtn.setVisible (s == 3); runBtn.setVisible (s == 3);
+        openBtn.setVisible (s == 3); stopBtn.setVisible (s == 3 || busy); runBtn.setVisible (s == 3);
         legend.setText (s == 3 ? juce::String::fromUTF8 ("amber = update available  \xc2\xb7  green = up to date  \xc2\xb7  blue = check the link  \xc2\xb7  grey = not found.   \"?\" = found by web search: confirm on the link.  Double-click a row to open it.")
                                : juce::String::fromUTF8 ("green = proven  \xc2\xb7  amber = likely  \xc2\xb7  red = shared vendor folder  \xc2\xb7  grey = belongs to a plug-in you keep"), juce::dontSendNotification);
        #if JUCE_WINDOWS
@@ -345,20 +346,31 @@ private:
     }
 
     // ---- background work: the UI never spins
-    void runAsync (std::function<void()> work, std::function<void()> done, const juce::String& first)
+    bool runAsync (std::function<void()> work, std::function<void()> done, const juce::String& first)
     {
-        if (busy) return;
+        if (busy) { tellBusy(); return false; }
         busy = true; cancel = false; setProgress ({}); status.setText (first, juce::dontSendNotification);
+        stopBtn.setVisible (true); resized();
         if (worker.joinable()) worker.join();
         onDone = std::move (done);
         worker = std::thread ([this, work] { work(); finished = true; });
         startTimerHz (15);
+        return true;
+    }
+    void tellBusy()
+    {
+        status.setText (juce::String::fromUTF8 ("Still working on the last task \xe2\x80\x94 wait for it to finish, or press Stop."), juce::dontSendNotification);
     }
     void timerCallback() override
     {
         { const juce::ScopedLock sl (progLock); if (progressText.isNotEmpty()) status.setText (progressText, juce::dontSendNotification); }
         if (stage == 3 && updDirty.exchange (false)) updTable.refresh();
-        if (finished.exchange (false)) { stopTimer(); if (worker.joinable()) worker.join(); busy = false; if (onDone) onDone(); }
+        if (finished.exchange (false))
+        {
+            stopTimer(); if (worker.joinable()) worker.join(); busy = false;
+            stopBtn.setVisible (stage == 3); resized();
+            if (onDone) onDone();
+        }
     }
     void setProgress (const juce::String& s) { const juce::ScopedLock sl (progLock); progressText = s; }
 
@@ -366,7 +378,12 @@ private:
     {
         auto result = std::make_shared<std::vector<Plugin>>();
         runAsync ([this, result] { *result = scan ([this] (const juce::String& s) { setProgress (s); }, cancel); },
-                  [this, result] { plugins = std::move (*result); sortPlugins (2, true); showStage (1); plugTable.refresh(); }, "Scanning plug-in folders...");
+                  [this, result]
+                  {
+                      if (cancel && ! plugins.empty()) { setProgress ({}); status.setText ("Scan stopped - showing the previous list.", juce::dontSendNotification); return; }
+                      plugins = std::move (*result); sortPlugins (2, true); showStage (1); plugTable.refresh();
+                      if (cancel) status.setText ("Scan stopped - the list may be incomplete. Press Rescan for the full list.", juce::dontSendNotification);
+                  }, "Scanning plug-in folders...");
     }
 
     void startSweep()
@@ -374,12 +391,17 @@ private:
         juce::StringArray weak; int n = 0;
         for (auto& p : plugins) if (p.checked) { ++n; if (p.weakName()) weak.add (p.name); }
         if (n == 0) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Nothing selected", "Tick the box next to at least one plug-in."); return; }
+        if (busy) { tellBusy(); return; }
         auto go = [this]
         {
             auto result = std::make_shared<std::vector<Hit>>();
             auto snapshot = std::make_shared<std::vector<Plugin>> (plugins);
-            runAsync ([this, result, snapshot] { *result = findRelated (*snapshot, [this] (const juce::String& s) { setProgress ("Searching - " + s + "..."); }); },
-                      [this, result] { hits = std::move (*result); showStage (2); hitTable.refresh(); }, "Searching...");
+            runAsync ([this, result, snapshot] { *result = findRelated (*snapshot, [this] (const juce::String& s) { setProgress ("Searching - " + s + "..."); }, &cancel); },
+                      [this, result]
+                      {
+                          if (cancel) { setProgress ({}); status.setText ("Search stopped - nothing was changed.", juce::dontSendNotification); return; }
+                          hits = std::move (*result); showStage (2); hitTable.refresh();
+                      }, "Searching...");
         };
         if (weak.isEmpty()) { go(); return; }
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Short names",
@@ -390,6 +412,7 @@ private:
     // ---- updates
     void startUpdateCheck()
     {
+        if (busy) { tellBusy(); return; }   // before clearing the list or switching page: the running task keeps its rows
         auto list = std::make_shared<std::vector<Plugin>>();
         for (auto& p : plugins) if (p.checked) list->push_back (p);
         if (list->empty())   // nothing ticked: the highlighted rows
@@ -563,6 +586,7 @@ private:
 
     void doRemove()
     {
+        if (busy) { tellBusy(); return; }
         if (! tully::licence().ok()) { tully::addActivation (*this); return; }   // scanning is free to look at; removing needs the licence
         juce::Array<juce::File> chosen; juce::int64 total = 0; int risky = 0;
         for (auto& h : hits) if (h.checked) { chosen.add (h.path); total += h.size; if (h.conf == Conf::Shared || h.conf == Conf::Conflict) ++risky; }
@@ -593,9 +617,21 @@ private:
        #endif
     }
 
+    // the moves (and the macOS password prompt) run on the worker thread, so the window never freezes
     void reallyRemove (juce::Array<juce::File> chosen)
     {
-        auto [ok, detail] = trashWorks();
+        struct Out { bool ok = false; juce::String detail; TrashResult res; };
+        auto out = std::make_shared<Out>();
+        runAsync ([out, chosen]
+                  {
+                      std::tie (out->ok, out->detail) = trashWorks();
+                      if (out->ok) out->res = moveToTrash (chosen);
+                  },
+                  [this, out, chosen] { removalDone (chosen, out->ok, out->detail, out->res); },
+                  "Moving " + juce::String (chosen.size()) + " item(s) to the " + trashName() + "...");
+    }
+    void removalDone (const juce::Array<juce::File>& chosen, bool ok, const juce::String& detail, const TrashResult& res)
+    {
         if (! ok)
         {
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The " + trashName() + " is not working",
@@ -603,7 +639,6 @@ private:
             status.setText (juce::String::fromUTF8 ("Preflight failed \xe2\x80\x94 nothing removed."), juce::dontSendNotification);
             return;
         }
-        auto res = moveToTrash (chosen);
         juce::Array<juce::File> kept; for (auto& h : hits) if (! h.checked) kept.add (h.path);
         const auto log = writeLog (res.moved, res.failed, kept);
         juce::String msg = res.moved.isEmpty() ? juce::String ("Nothing was moved.") : "Verified " + juce::String (res.moved.size()) + " of " + juce::String (chosen.size()) + " item(s) moved to the " + trashName() + ".";
@@ -653,7 +688,8 @@ class PluginCleanApp : public juce::JUCEApplication
 public:
     const juce::String getApplicationName() override { return "PluginClean"; }
     const juce::String getApplicationVersion() override { return PLUGINCLEAN_VERSION; }
-    bool moreThanOneInstanceAllowed() override { return false; }
+    // one copy at a time, except the administrator copy started by RUN AS ADMINISTRATOR (this copy is still closing then)
+    bool moreThanOneInstanceAllowed() override { return getCommandLineParameters().contains ("--elevated"); }
     void initialise (const juce::String& cmd) override
     {
         tully::licence ("PluginClean");

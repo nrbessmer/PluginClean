@@ -326,8 +326,10 @@ namespace pc
     }
 
     //==========================================================================
-    // SCORE: how sure are we that `candidate` belongs to `plugin`
-    inline std::pair<Conf, juce::String> score (const juce::String& candidate, const Plugin& plugin)
+    // SCORE: how sure are we that `candidate` belongs to `plugin`. `loose` = the match rests on one shared word or a short
+    // name inside a longer one ("Room" in "Room EQ Wizard"): never ticked for removal automatically.
+    struct Match { Conf first = Conf::None; juce::String second; bool loose = false; };
+    inline Match score (const juce::String& candidate, const Plugin& plugin)
     {
         const auto f = juce::File::createFileWithoutCheckingPath (candidate);
         const auto stem = candidate.containsChar ('/') || candidate.containsChar ('\\') ? f.getFileNameWithoutExtension() : (candidate.lastIndexOfChar ('.') > 0 ? candidate.upToLastOccurrenceOf (".", false, false) : candidate);
@@ -340,18 +342,21 @@ namespace pc
         for (auto& b : bids) if (b.length() >= 8 && candFull.contains (b)) return { Conf::Likely, "bundle id prefix" };
         std::vector<juce::String> sorted (forms.begin(), forms.end());
         std::sort (sorted.begin(), sorted.end(), [] (auto& a, auto& b) { return a.length() > b.length(); });
-        for (auto& form : sorted) if (form.length() >= 4 && candNorm.contains (form)) return { Conf::Likely, "contains '" + plugin.name + "'" };
+        const auto vnormAll = norm (plugin.vendor);
+        for (auto& form : sorted)
+            if (form.length() >= 4 && candNorm.contains (form))
+                return { Conf::Likely, "contains '" + plugin.name + "'", ! (form.length() >= 8 || (vnormAll.length() >= 4 && candNorm.contains (vnormAll))) };
         {
             juce::StringArray ov; int longest = 0;
             for (auto& t : tokens (plugin.name)) if (candTok.count (t)) { ov.add (t); longest = juce::jmax (longest, t.length()); }
-            if (! ov.isEmpty() && longest >= 4) { ov.sort (true); ov.removeRange (2, 100); return { Conf::Likely, "matches " + ov.joinIntoString (", ") }; }
+            if (! ov.isEmpty() && longest >= 4) { ov.sort (true); ov.removeRange (2, 100); return { Conf::Likely, "matches " + ov.joinIntoString (", "), true }; }
         }
         const auto v = plugin.vendor.trim().toLowerCase();
         if (v.isEmpty() || v == "unknown") return { Conf::None, {} };
         const auto vnorm = norm (plugin.vendor);
         if (vnorm.length() >= 4 && candNorm.contains (vnorm)) return { Conf::Shared, "vendor '" + plugin.vendor + "'" };
         int longest = 0; for (auto& t : tokens (plugin.vendor)) if (candTok.count (t)) longest = juce::jmax (longest, t.length());
-        if (longest >= 4) return { Conf::Shared, "vendor '" + plugin.vendor + "'" };
+        if (longest >= 4) return { Conf::Shared, "vendor '" + plugin.vendor + "'", true };
         return { Conf::None, {} };
     }
 
@@ -369,8 +374,10 @@ namespace pc
 
     //==========================================================================
     // SWEEP: everything belonging to the ticked plug-ins
-    inline std::vector<Hit> findRelated (const std::vector<Plugin>& all, const std::function<void (const juce::String&)>& progress)
+    inline std::vector<Hit> findRelated (const std::vector<Plugin>& all, const std::function<void (const juce::String&)>& progress,
+                                         const std::atomic<bool>* cancel = nullptr)
     {
+        auto stopped = [cancel] { return cancel != nullptr && cancel->load(); };
         std::vector<const Plugin*> selected, keepers;
         for (auto& p : all) (p.checked ? selected : keepers).push_back (&p);
         std::set<juce::String> own; for (auto* p : selected) for (auto& b : p->bundles) own.insert (b.path.getFullPathName());
@@ -419,16 +426,19 @@ namespace pc
 
         for (auto* p : selected)
         {
+            if (stopped()) return {};
             if (progress) progress (p->name);
             for (auto& b : p->bundles) add (b.path, b.fmt, "selected plugin", Conf::Exact);
             for (auto& c : catalog)
             {
+                if (stopped()) return {};
                 if (own.count (c.f.getFullPathName())) continue;
-                auto [conf, reason] = score (c.label, *p);
+                auto [conf, reason, loose] = score (c.label, *p);
                 if (conf == Conf::None) continue;
                 auto [kr, keeper] = bestKeeper (c.label);
                 if (kr > rank (conf)) { add (c.f, c.kind, "belongs to '" + keeper->name + "', which you are keeping", Conf::Conflict); continue; }
-                if ((conf == Conf::Shared || conf == Conf::Likely) && cleared.count (norm (p->vendor))) { conf = Conf::Exact; reason << juce::String::fromUTF8 (" \xe2\x80\x94 removing every ") << p->vendor << " plugin"; }
+                // every plug-in of this vendor is going: its own folders go too, but never on the strength of one shared word
+                if ((conf == Conf::Shared || conf == Conf::Likely) && ! loose && cleared.count (norm (p->vendor))) { conf = Conf::Exact; reason << juce::String::fromUTF8 (" \xe2\x80\x94 removing every ") << p->vendor << " plugin"; }
                 else if (conf == Conf::Shared && keeper != nullptr) reason << juce::String::fromUTF8 (" \xe2\x80\x94 '") << keeper->name << "' still installed";
                 add (c.f, c.kind, reason, conf);
             }

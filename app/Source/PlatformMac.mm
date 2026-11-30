@@ -59,15 +59,15 @@ namespace pc
         // ONE password prompt for the whole list: every mv in one script, run once with administrator privileges
         const auto trash = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".Trash");
         trash.createDirectory();
+        // The unique Trash name is picked by the script itself, as root, right before each move: this app may not be able to
+        // see inside ~/.Trash (privacy protection), so a check from here could miss an item already there and overwrite it.
         juce::StringArray lines { "#!/bin/sh" };
-        std::set<juce::String> used;
         for (auto& p : elevated)
         {
-            auto dest = trash.getChildFile (p.getFileName());
-            for (int n = 1; dest.exists() || used.count (dest.getFullPathName()); ++n)
-                dest = trash.getChildFile (p.getFileNameWithoutExtension() + " " + juce::String (n) + p.getFileExtension());
-            used.insert (dest.getFullPathName());
-            lines.add ("/bin/mv -f " + shQuote (p.getFullPathName()) + " " + shQuote (dest.getFullPathName()));
+            const auto base = trash.getChildFile (p.getFileNameWithoutExtension()).getFullPathName();
+            lines.add ("base=" + shQuote (base) + "; ext=" + shQuote (p.getFileExtension()) + "; d=\"$base$ext\"; n=1; "
+                       "while [ -e \"$d\" ] || [ -L \"$d\" ]; do d=\"$base $n$ext\"; n=$((n+1)); done; "
+                       "/bin/mv " + shQuote (p.getFullPathName()) + " \"$d\"");
         }
         auto script = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("pluginclean-move-" + juce::String (juce::Time::currentTimeMillis()) + ".sh");
         script.replaceWithText (lines.joinIntoString ("\n") + "\n");

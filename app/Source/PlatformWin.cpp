@@ -17,7 +17,7 @@ namespace pc
 
     static juce::String versionString (const juce::File& f, const wchar_t* key)
     {
-        DWORD h = 0; const auto path = f.getFullPathName().toWideCharPointer();
+        DWORD h = 0; const auto full = f.getFullPathName(); const wchar_t* path = full.toWideCharPointer();   // `full` keeps the buffer alive
         const DWORD sz = GetFileVersionInfoSizeW (path, &h);
         if (sz == 0) return {};
         std::vector<char> buf (sz);
@@ -57,8 +57,13 @@ namespace pc
         juce::File bin = f;
         if (f.isDirectory())
         {
-            const auto dir = f.getChildFile ("Contents\\x86_64-win");
-            if (dir.isDirectory()) for (const auto& e : juce::RangedDirectoryIterator (dir, false, "*.vst3;*.dll;*.clap;*.aaxplugin")) { bin = e.getFile(); break; }
+            // VST3: x86_64-win (arm64ec-win / arm64-win on ARM), AAX: x64
+            for (auto sub : { "x86_64-win", "x64", "arm64ec-win", "arm64x-win", "arm64-win" })
+            {
+                const auto dir = f.getChildFile ("Contents").getChildFile (sub);
+                if (dir.isDirectory()) for (const auto& e : juce::RangedDirectoryIterator (dir, false, "*.vst3;*.dll;*.clap;*.aaxplugin")) { bin = e.getFile(); break; }
+                if (bin != f) break;
+            }
         }
         if (bin.existsAsFile())
         {
@@ -90,7 +95,8 @@ namespace pc
     bool relaunchElevated()
     {
         const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
-        return (INT_PTR) ShellExecuteW (nullptr, L"runas", exe.toWideCharPointer(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+        // --elevated: the new copy starts while this one is still closing, so it must not stop at the one-copy-only check
+        return (INT_PTR) ShellExecuteW (nullptr, L"runas", exe.toWideCharPointer(), L"--elevated", nullptr, SW_SHOWNORMAL) > 32;
     }
 
     TrashResult platformTrash (const juce::Array<juce::File>& paths)

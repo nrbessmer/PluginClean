@@ -130,7 +130,8 @@ namespace pc
     }
 
     //==========================================================================
-    inline juce::String fetchText (const juce::String& url, int timeoutMs, int* statusOut = nullptr)
+    // `cancel` (optional): stop reading as soon as it is set (Stop / quitting must not wait for a slow page)
+    inline juce::String fetchText (const juce::String& url, int timeoutMs, int* statusOut = nullptr, const std::atomic<bool>* cancel = nullptr)
     {
         int status = 0;
         auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
@@ -138,7 +139,18 @@ namespace pc
                         .withExtraHeaders ("User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15\r\nAccept-Language: en\r\n");
         std::unique_ptr<juce::InputStream> in (juce::URL (url).createInputStream (opts));
         if (statusOut) *statusOut = status;
-        return in ? in->readEntireStreamAsString() : juce::String();
+        if (in == nullptr) return {};
+        juce::MemoryOutputStream mo;
+        char buf[16384];
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + timeoutMs * 2.0;   // a page that trickles in is given up too
+        while (! in->isExhausted())
+        {
+            if ((cancel != nullptr && cancel->load()) || juce::Time::getMillisecondCounterHiRes() > deadline || mo.getDataSize() > 4 * 1024 * 1024) break;
+            const int n = in->read (buf, (int) sizeof (buf));
+            if (n <= 0) break;
+            mo.write (buf, (size_t) n);
+        }
+        return mo.toUTF8();
     }
 
     inline juce::String htmlText (juce::String s)
@@ -169,10 +181,10 @@ namespace pc
     }
 
     // Brave Search's results page. Returns false when it refused (rate limit / robot check).
-    inline bool braveSearch (const juce::String& query, std::vector<WebResult>& out)
+    inline bool braveSearch (const juce::String& query, std::vector<WebResult>& out, const std::atomic<bool>* cancel = nullptr)
     {
         int status = 0;
-        const auto page = fetchText ("https://search.brave.com/search?q=" + juce::URL::addEscapeChars (query, true) + "&source=web", 15000, &status);
+        const auto page = fetchText ("https://search.brave.com/search?q=" + juce::URL::addEscapeChars (query, true) + "&source=web", 15000, &status, cancel);
         if (page.isEmpty() || (status != 0 && status != 200) || ! page.contains ("search-snippet-title")) return false;
         for (int pos = page.indexOf ("data-type=\"web\""); pos >= 0; )
         {
@@ -206,20 +218,22 @@ namespace pc
     }
 
     // DuckDuckGo's plain HTML results page. Returns false when the search engine refused (rate limit / robot check).
-    inline bool ddgSearch (const juce::String& query, std::vector<WebResult>& out)
+    inline bool ddgSearch (const juce::String& query, std::vector<WebResult>& out, const std::atomic<bool>* cancel = nullptr)
     {
         int status = 0;
-        const auto page = fetchText ("https://html.duckduckgo.com/html/?q=" + juce::URL::addEscapeChars (query, true), 15000, &status);
+        const auto page = fetchText ("https://html.duckduckgo.com/html/?q=" + juce::URL::addEscapeChars (query, true), 15000, &status, cancel);
         if (page.isEmpty() || (status != 0 && status != 200)) return false;
         int pos = 0;
         while ((pos = page.indexOf (pos, "class=\"result__a\"")) >= 0)
         {
             WebResult r;
-            const int h = page.indexOf (pos, "href=\""); const int he = page.indexOf (h + 6, "\"");
+            // a page cut short (slow connection) can end mid-result: stop there, never search from the start again
+            const int h = page.indexOf (pos, "href=\""); if (h < 0) break;
+            const int he = page.indexOf (h + 6, "\""); if (he < 0) break;
             r.url = page.substring (h + 6, he);
             if (r.url.contains ("uddg=")) r.url = juce::URL::removeEscapeChars (r.url.fromFirstOccurrenceOf ("uddg=", false, false).upToFirstOccurrenceOf ("&", false, false));
             if (r.url.startsWith ("//")) r.url = "https:" + r.url;
-            const int te = page.indexOf (he, "</a>");
+            const int te = page.indexOf (he, "</a>"); if (te <= pos) break;
             r.title = htmlText (page.substring (page.indexOf (he, ">") + 1, te));
             const int next = page.indexOf (te, "class=\"result__a\"");
             const int sn = page.indexOf (te, "class=\"result__snippet\"");
@@ -313,9 +327,11 @@ namespace pc
                 if (progress) progress ((int) i, (int) plugins.size(), p.name);
                 UpdateInfo u; u.name = p.name; u.vendor = p.vendor; u.installed = installedVersion (p);
                 const auto key = p.key() + "|" + u.installed + "|v2";   // v2: product-page links
-                if (auto c = cache.getProperty (juce::Identifier (key), {}); c.isObject() && now - (juce::int64) c.getProperty ("t", 0) < 7LL * 24 * 3600 * 1000)
+                // Tully products: always the live feed (exact, and a new release must show at once - never a week-old cached answer)
+                if (checkTully (p, u)) {}
+                else if (auto c = cache.getProperty (juce::Identifier (key), {}); c.isObject() && now - (juce::int64) c.getProperty ("t", 0) < 7LL * 24 * 3600 * 1000)
                     fromVar (c, u);
-                else if (! checkTully (p, u))
+                else
                 {
                     if (blocked || cancel) u.state = UpState::Blocked;
                     else if (! checkWeb (p, u, cancel)) { blocked = ! cancel; u.state = UpState::Blocked; }
@@ -327,7 +343,7 @@ namespace pc
                            : u.state == UpState::Current ? juce::String ("Nothing to do.")
                            : u.state == UpState::Blocked ? juce::String ("Not checked yet: too many searches in a row. Check again later (finished rows are remembered), or open the link.")
                            : juce::String ("Open the link and compare with the installed version.");
-                if (u.state != UpState::Blocked) cache.getDynamicObject()->setProperty (juce::Identifier (key), toVar (u, now));
+                if (u.state != UpState::Blocked && ! u.exact) cache.getDynamicObject()->setProperty (juce::Identifier (key), toVar (u, now));
                 out.push_back (u);
                 if (onResult) onResult (u);
             }
@@ -386,8 +402,8 @@ namespace pc
             u.latest = e.getProperty ("version", "").toString();
             u.link = e.getProperty ("page", "").toString();
             u.source = "tullyedmvibe.com";
+            if (u.latest.isEmpty()) { u.link = u.source = u.latest = {}; return false; }
             u.exact = true;
-            if (u.latest.isEmpty()) return false;
             u.state = u.installed.isEmpty() ? UpState::Check : verCompare (u.latest, u.installed) > 0 ? UpState::Update : UpState::Current;
             if (u.state == UpState::Update) u.todo = howToUpdate (p.vendor, true) + (e.hasProperty ("notes") ? "  New: " + e.getProperty ("notes", "").toString() : juce::String());
             return true;
@@ -414,11 +430,12 @@ namespace pc
                     restUntil[0] = restUntil[1] = 0;
                     continue;
                 }
-                const auto wait = lastAt[e] + 16000.0 - juce::Time::getMillisecondCounterHiRes();
-                if (wait > 0) std::this_thread::sleep_for (std::chrono::milliseconds ((int) wait));
+                while (! cancel && juce::Time::getMillisecondCounterHiRes() < lastAt[e] + 16000.0)   // pacing, in small steps so Stop answers at once
+                    std::this_thread::sleep_for (std::chrono::milliseconds (100));
+                if (cancel) return false;
                 lastAt[e] = juce::Time::getMillisecondCounterHiRes();
                 rs.clear();
-                if (e == 0 ? ddgSearch (q, rs) : braveSearch (q, rs)) { engine = 1 - e; backoffs = juce::jmax (0, backoffs - 1); return true; }
+                if (e == 0 ? ddgSearch (q, rs, &cancel) : braveSearch (q, rs, &cancel)) { engine = 1 - e; backoffs = juce::jmax (0, backoffs - 1); return true; }
                 restUntil[e] = juce::Time::getMillisecondCounterHiRes() + 120000.0;
                 engine = 1 - e;
             }
@@ -495,7 +512,7 @@ namespace pc
                 juce::String url = page->url;
                 if (url.contains ("search.brave.com") && page->path.isNotEmpty() && ! page->path.containsChar (0x2026))
                     url = "https://" + page->host + "/" + page->path;   // the real address Brave printed
-                auto html = fetchText (url, 12000);
+                auto html = fetchText (url, 12000, nullptr, &cancel);
                 if (html.isNotEmpty())
                 {
                     juce::StringArray found;
